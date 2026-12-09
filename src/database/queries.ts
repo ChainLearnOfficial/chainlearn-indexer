@@ -166,8 +166,9 @@ export async function getProgressByLearner(
        learner, course_id, progress_pct, ledger_seq, created_at
      FROM indexed_progress
      WHERE learner = $1
-     ORDER BY course_id, ledger_seq DESC`,
-    [learner]
+     ORDER BY course_id, ledger_seq DESC
+     LIMIT $2 OFFSET $3`,
+    [learner, limit, offset]
   );
   return rows;
 }
