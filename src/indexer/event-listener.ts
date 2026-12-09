@@ -130,45 +130,110 @@ async function getLatestLedger(server: SorobanRpc.Server): Promise<number> {
   return health.currentLedger;
 }
 
-async function fetchContractEvents(
+const EVENT_PAGE_LIMIT = 100;
+
+export async function fetchContractEvents(
   server: SorobanRpc.Server,
   contractId: string,
   startLedger: number,
   endLedger: number
 ): Promise<SorobanEvent[]> {
   const events: SorobanEvent[] = [];
+  const seenEventIds = new Set<string>();
+  let currentStart = startLedger;
+  let cursor: string | undefined;
 
   try {
-    const response = await server.getEvents({
-      startLedger,
-      endLedger,
-      filters: [
-        {
-          type: "contract",
-          contractIds: [contractId],
-        },
-      ],
-      limit: 100,
-    });
-
-    for (const rawEvent of response.events) {
-      const parsed = parseEvent(rawEvent, contractId);
-      if (parsed) {
-        events.push(parsed);
+    while (currentStart <= endLedger) {
+      const request: Record<string, unknown> = {
+        filters: [
+          {
+            type: "contract",
+            contractIds: [contractId],
+          },
+        ],
+        limit: EVENT_PAGE_LIMIT,
+      };
+      if (cursor) {
+        request.cursor = cursor;
+      } else {
+        request.startLedger = currentStart;
+        request.endLedger = endLedger;
       }
+
+      const response = await server.getEvents(request as any);
+      const batch = response.events ?? [];
+      if (batch.length === 0) {
+        break;
+      }
+
+      let maxLedgerInBatch = currentStart;
+      for (const rawEvent of batch) {
+        if (rawEvent.ledger > endLedger) {
+          continue;
+        }
+        if (rawEvent.ledger > maxLedgerInBatch) {
+          maxLedgerInBatch = rawEvent.ledger;
+        }
+        if (rawEvent.id && seenEventIds.has(rawEvent.id)) {
+          continue;
+        }
+        if (rawEvent.id) {
+          seenEventIds.add(rawEvent.id);
+        }
+        const parsed = parseEvent(rawEvent, contractId);
+        if (parsed) {
+          events.push(parsed);
+        }
+      }
+
+      if (batch.length < EVENT_PAGE_LIMIT) {
+        break;
+      }
+
+      const lastEvent = batch[batch.length - 1];
+      if (lastEvent.ledger > endLedger) {
+        break;
+      }
+
+      const nextCursor = (response as any).cursor as string | undefined;
+      if (nextCursor && nextCursor !== cursor) {
+        cursor = nextCursor;
+      } else if (maxLedgerInBatch + 1 > currentStart) {
+        cursor = undefined;
+        currentStart = maxLedgerInBatch + 1;
+      } else {
+        logger.warn(
+          { contractId, currentStart, endLedger, batchSize: batch.length },
+          "Pagination did not advance; stopping to avoid infinite loop"
+        );
+        break;
+      }
+
+      logger.debug(
+        { contractId, fetched: events.length, nextStart: currentStart, hasCursor: Boolean(cursor) },
+        "Paginating Soroban contract events"
+      );
     }
   } catch (err) {
-    logger.error({ err, contractId, startLedger }, "Failed to fetch events");
+    logger.error({ err, contractId, startLedger, endLedger }, "Failed to fetch events");
+    throw err;
   }
 
   return events;
 }
 
-function parseEvent(
+export function parseEvent(
   rawEvent: SorobanRpc.Api.EventResponse,
   contractId: string
 ): SorobanEvent | null {
   try {
+    const txHash = (rawEvent as unknown as { txHash?: string }).txHash;
+    if (!txHash || typeof txHash !== "string" || txHash.trim().length === 0) {
+      logger.warn({ eventId: rawEvent.id, contractId }, "Event missing txHash, skipping");
+      return null;
+    }
+
     const topicValues = rawEvent.topic.map((t: xdr.ScVal) => scValToNative(t));
     const topic = topicValues[0] as string;
 
@@ -178,7 +243,7 @@ function parseEvent(
       topic,
       data,
       contractId,
-      txHash: rawEvent.id,
+      txHash,
       ledgerSeq: rawEvent.ledger,
       timestamp: rawEvent.ledgerClosedAt
         ? Math.floor(new Date(rawEvent.ledgerClosedAt).getTime() / 1000)
