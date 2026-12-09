@@ -130,32 +130,55 @@ async function getLatestLedger(server: SorobanRpc.Server): Promise<number> {
   return health.currentLedger;
 }
 
-async function fetchContractEvents(
+export async function fetchContractEvents(
   server: SorobanRpc.Server,
   contractId: string,
   startLedger: number,
-  endLedger: number
+  endLedger: number,
+  maxPages = 50
 ): Promise<SorobanEvent[]> {
   const events: SorobanEvent[] = [];
+  const PAGE_LIMIT = 100;
 
   try {
-    const response = await server.getEvents({
-      startLedger,
-      endLedger,
-      filters: [
-        {
-          type: "contract",
-          contractIds: [contractId],
-        },
-      ],
-      limit: 100,
-    });
-
-    for (const rawEvent of response.events) {
-      const parsed = parseEvent(rawEvent, contractId);
-      if (parsed) {
-        events.push(parsed);
+    let cursor: string | undefined = undefined;
+    for (let page = 0; page < maxPages; page++) {
+      const request: Record<string, unknown> = {
+        filters: [
+          {
+            type: "contract",
+            contractIds: [contractId],
+          },
+        ],
+        limit: PAGE_LIMIT,
+      };
+      if (cursor) {
+        request.cursor = cursor;
+      } else {
+        request.startLedger = startLedger;
+        request.endLedger = endLedger;
       }
+
+      const response = (await server.getEvents(request as any)) as SorobanRpc.Api.GetEventsResponse & {
+        cursor?: string;
+      };
+      const batch = response.events ?? [];
+
+      for (const rawEvent of batch) {
+        if (rawEvent.ledger > endLedger) {
+          return events;
+        }
+        const parsed = parseEvent(rawEvent, contractId);
+        if (parsed) {
+          events.push(parsed);
+        }
+      }
+
+      const nextCursor = response.cursor ?? (batch.length > 0 ? batch[batch.length - 1]?.pagingToken : undefined);
+      if (batch.length < PAGE_LIMIT || !nextCursor || nextCursor === cursor) {
+        break;
+      }
+      cursor = nextCursor;
     }
   } catch (err) {
     logger.error({ err, contractId, startLedger }, "Failed to fetch events");
