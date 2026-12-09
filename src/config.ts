@@ -9,6 +9,18 @@ const configSchema = z.object({
     .url()
     .default("postgresql://chainlearn:chainlearn_dev@localhost:5432/chainlearn_indexer"),
 
+  redisUrl: z
+    .string()
+    .url()
+    .default("redis://localhost:6379")
+    .describe("Redis connection URL"),
+
+  redisPassword: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Optional Redis AUTH password"),
+
   sorobanRpcUrl: z
     .string()
     .url()
@@ -61,9 +73,11 @@ const configSchema = z.object({
 
 export type Config = z.infer<typeof configSchema>;
 
-function loadConfig(): Config {
+export function loadConfig(): Config {
   const raw = {
     databaseUrl: process.env.DATABASE_URL,
+    redisUrl: process.env.REDIS_URL,
+    redisPassword: process.env.REDIS_PASSWORD || undefined,
     sorobanRpcUrl: process.env.SOROBAN_RPC_URL,
     networkPassphrase: process.env.NETWORK_PASSPHRASE,
     contracts: {
