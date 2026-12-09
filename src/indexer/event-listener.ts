@@ -49,11 +49,32 @@ export interface SorobanEvent {
 }
 
 let running = false;
+let activeServer: SorobanRpc.Server | null = null;
+let sleepTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function closeRpcServer(server: unknown): void {
+  if (!server || typeof server !== "object") return;
+  const s = server as {
+    close?: () => void;
+    httpClient?: {
+      defaults?: {
+        httpAgent?: { destroy?: () => void };
+        httpsAgent?: { destroy?: () => void };
+      };
+    };
+  };
+  if (typeof s.close === "function") {
+    s.close();
+  }
+  s.httpClient?.defaults?.httpAgent?.destroy?.();
+  s.httpClient?.defaults?.httpsAgent?.destroy?.();
+}
 
 export async function startIndexer(): Promise<void> {
   const server = new SorobanRpc.Server(config.sorobanRpcUrl, {
     allowHttp: config.sorobanRpcUrl.startsWith("http://"),
   });
+  activeServer = server;
 
   running = true;
   logger.info({ rpcUrl: config.sorobanRpcUrl }, "Starting Soroban event indexer");
@@ -122,7 +143,15 @@ export async function startIndexer(): Promise<void> {
 
 export function stopIndexer(): void {
   running = false;
-  logger.info("Indexer stop requested");
+  if (sleepTimer) {
+    clearTimeout(sleepTimer);
+    sleepTimer = null;
+  }
+  if (activeServer) {
+    closeRpcServer(activeServer);
+    activeServer = null;
+  }
+  logger.info("Indexer stop requested and RPC server connections closed");
 }
 
 async function getLatestLedger(server: SorobanRpc.Server): Promise<number> {
@@ -216,5 +245,10 @@ async function dispatchEvent(event: SorobanEvent): Promise<void> {
 }
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => {
+    sleepTimer = setTimeout(() => {
+      sleepTimer = null;
+      resolve();
+    }, ms);
+  });
 }
