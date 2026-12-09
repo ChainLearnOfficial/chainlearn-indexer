@@ -5,7 +5,7 @@ BEGIN;
 
 -- Track indexer cursor (last processed ledger)
 CREATE TABLE IF NOT EXISTS index_cursor (
-    id          INTEGER PRIMARY KEY DEFAULT 1,
+    id          SERIAL PRIMARY KEY,
     cursor_name VARCHAR(64) NOT NULL UNIQUE,
     ledger_seq  BIGINT NOT NULL DEFAULT 0,
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
