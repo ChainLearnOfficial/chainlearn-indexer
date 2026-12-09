@@ -50,6 +50,76 @@ export interface SorobanEvent {
 
 let running = false;
 
+export interface RetryOptions {
+  maxAttempts?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  sleepFn?: (ms: number) => Promise<void>;
+}
+
+export class RpcCircuitBreaker {
+  private consecutiveFailures = 0;
+  private openUntilMs = 0;
+
+  constructor(
+    private readonly failureThreshold = 5,
+    private readonly cooldownMs = 30_000,
+    private readonly nowFn: () => number = () => Date.now()
+  ) {}
+
+  isOpen(): boolean {
+    if (this.openUntilMs === 0) return false;
+    if (this.nowFn() >= this.openUntilMs) {
+      this.openUntilMs = 0;
+      return false;
+    }
+    return true;
+  }
+
+  recordSuccess(): void {
+    this.consecutiveFailures = 0;
+    this.openUntilMs = 0;
+  }
+
+  recordFailure(): void {
+    this.consecutiveFailures += 1;
+    if (this.consecutiveFailures >= this.failureThreshold) {
+      this.openUntilMs = this.nowFn() + this.cooldownMs;
+    }
+  }
+
+  get failureCount(): number {
+    return this.consecutiveFailures;
+  }
+}
+
+export async function withExponentialBackoff<T>(
+  op: () => Promise<T>,
+  opts: RetryOptions = {}
+): Promise<T> {
+  const maxAttempts = opts.maxAttempts ?? 3;
+  const baseDelayMs = opts.baseDelayMs ?? 500;
+  const maxDelayMs = opts.maxDelayMs ?? 30_000;
+  const wait = opts.sleepFn ?? sleep;
+
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      return await op();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts - 1) {
+        const delay = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, attempt));
+        await wait(delay);
+      }
+    }
+  }
+  throw lastErr;
+}
+
+const rpcBreaker = new RpcCircuitBreaker();
+
+
 export async function startIndexer(): Promise<void> {
   const server = new SorobanRpc.Server(config.sorobanRpcUrl, {
     allowHttp: config.sorobanRpcUrl.startsWith("http://"),
@@ -125,9 +195,25 @@ export function stopIndexer(): void {
   logger.info("Indexer stop requested");
 }
 
-async function getLatestLedger(server: SorobanRpc.Server): Promise<number> {
-  const health = await server.getHealth();
-  return health.currentLedger;
+export async function getLatestLedger(
+  server: SorobanRpc.Server,
+  opts?: RetryOptions,
+  breaker: RpcCircuitBreaker = rpcBreaker
+): Promise<number> {
+  if (breaker.isOpen()) {
+    throw new Error("Soroban RPC circuit breaker is open");
+  }
+  try {
+    const ledger = await withExponentialBackoff(async () => {
+      const health = await server.getHealth();
+      return health.currentLedger;
+    }, opts);
+    breaker.recordSuccess();
+    return ledger;
+  } catch (err) {
+    breaker.recordFailure();
+    throw err;
+  }
 }
 
 async function fetchContractEvents(
@@ -139,17 +225,24 @@ async function fetchContractEvents(
   const events: SorobanEvent[] = [];
 
   try {
-    const response = await server.getEvents({
-      startLedger,
-      endLedger,
-      filters: [
-        {
-          type: "contract",
-          contractIds: [contractId],
-        },
-      ],
-      limit: 100,
-    });
+    if (rpcBreaker.isOpen()) {
+      logger.warn({ contractId, startLedger }, "Skipping fetchContractEvents: RPC circuit breaker open");
+      return events;
+    }
+    const response = await withExponentialBackoff(() =>
+      server.getEvents({
+        startLedger,
+        endLedger,
+        filters: [
+          {
+            type: "contract",
+            contractIds: [contractId],
+          },
+        ],
+        limit: 100,
+      })
+    );
+    rpcBreaker.recordSuccess();
 
     for (const rawEvent of response.events) {
       const parsed = parseEvent(rawEvent, contractId);
@@ -158,6 +251,7 @@ async function fetchContractEvents(
       }
     }
   } catch (err) {
+    rpcBreaker.recordFailure();
     logger.error({ err, contractId, startLedger }, "Failed to fetch events");
   }
 
