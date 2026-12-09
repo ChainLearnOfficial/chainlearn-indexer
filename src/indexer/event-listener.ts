@@ -190,28 +190,97 @@ function parseEvent(
   }
 }
 
-async function dispatchEvent(event: SorobanEvent): Promise<void> {
+export interface FailedEventRecord {
+  topic: string;
+  txHash: string;
+  contractId: string;
+  ledgerSeq: number;
+  error: string;
+  failedAt: string;
+}
+
+export interface EventProcessingMetrics {
+  processed: number;
+  failed: number;
+  failedByTopic: Record<string, number>;
+  retryQueue: FailedEventRecord[];
+}
+
+const eventMetrics: EventProcessingMetrics = {
+  processed: 0,
+  failed: 0,
+  failedByTopic: {},
+  retryQueue: [],
+};
+
+export function getEventProcessingMetrics(): EventProcessingMetrics {
+  return {
+    processed: eventMetrics.processed,
+    failed: eventMetrics.failed,
+    failedByTopic: { ...eventMetrics.failedByTopic },
+    retryQueue: [...eventMetrics.retryQueue],
+  };
+}
+
+export function resetEventProcessingMetrics(): void {
+  eventMetrics.processed = 0;
+  eventMetrics.failed = 0;
+  eventMetrics.failedByTopic = {};
+  eventMetrics.retryQueue = [];
+}
+
+export async function dispatchEvent(event: SorobanEvent): Promise<boolean> {
   logger.debug({ topic: event.topic, tx: event.txHash }, "Dispatching event");
 
-  switch (event.topic) {
-    case "RewardClaimed":
-      await processRewardClaimed(event);
-      break;
+  try {
+    switch (event.topic) {
+      case "RewardClaimed":
+        await processRewardClaimed(event);
+        break;
 
-    case "CredentialMinted":
-      await processCredentialMinted(event);
-      break;
+      case "CredentialMinted":
+        await processCredentialMinted(event);
+        break;
 
-    case "ProgressUpdated":
-      await processProgressUpdated(event);
-      break;
+      case "ProgressUpdated":
+        await processProgressUpdated(event);
+        break;
 
-    case "Transfer":
-      await processTokenTransferred(event);
-      break;
+      case "Transfer":
+        await processTokenTransferred(event);
+        break;
 
-    default:
-      logger.warn({ topic: event.topic }, "Unknown event topic, skipping");
+      default:
+        logger.warn({ topic: event.topic }, "Unknown event topic, skipping");
+        return true;
+    }
+
+    eventMetrics.processed += 1;
+    return true;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    eventMetrics.failed += 1;
+    eventMetrics.failedByTopic[event.topic] =
+      (eventMetrics.failedByTopic[event.topic] ?? 0) + 1;
+    eventMetrics.retryQueue.push({
+      topic: event.topic,
+      txHash: event.txHash,
+      contractId: event.contractId,
+      ledgerSeq: event.ledgerSeq,
+      error: message,
+      failedAt: new Date().toISOString(),
+    });
+    logger.error(
+      {
+        err,
+        topic: event.topic,
+        txHash: event.txHash,
+        contractId: event.contractId,
+        ledgerSeq: event.ledgerSeq,
+      },
+      "Event processor failed; queued for retry and continuing"
+    );
+    return false;
   }
 }
 
