@@ -20,7 +20,7 @@ import {
   upsertTransfer,
 } from "../src/database/queries.js";
 
-const MOCK_ADDRESS = "GABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const MOCK_ADDRESS = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 
 function makeEvent(overrides: Partial<SorobanEvent> = {}): SorobanEvent {
   return {
@@ -250,7 +250,7 @@ describe("processTokenTransferred", () => {
   });
 
   it("should parse and upsert a valid Transfer event", async () => {
-    const recipient = "GBCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZA";
+    const recipient = "GBCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSA";
     const event = makeEvent({
       topic: "Transfer",
       data: {
