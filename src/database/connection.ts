@@ -42,4 +42,29 @@ export async function closePool(): Promise<void> {
   logger.info("Database pool closed");
 }
 
+
+export interface RedisConnectionOptions {
+  url: string;
+  password?: string;
+}
+
+export function buildRedisConnectionUrl(
+  redisUrl: string,
+  redisPassword?: string
+): string {
+  const parsed = new URL(redisUrl);
+  if (redisPassword !== undefined && redisPassword.length > 0) {
+    parsed.password = encodeURIComponent(redisPassword);
+  }
+  return parsed.toString().replace(/\/$/, "");
+}
+
+export function getRedisConfig(): RedisConnectionOptions {
+  const url = buildRedisConnectionUrl(config.redisUrl, config.redisPassword);
+  return {
+    url,
+    ...(config.redisPassword ? { password: config.redisPassword } : {}),
+  };
+}
+
 export { pool };
