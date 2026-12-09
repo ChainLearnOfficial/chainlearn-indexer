@@ -164,15 +164,34 @@ async function fetchContractEvents(
   return events;
 }
 
-function parseEvent(
+export function parseEvent(
   rawEvent: SorobanRpc.Api.EventResponse,
   contractId: string
 ): SorobanEvent | null {
   try {
     const topicValues = rawEvent.topic.map((t: xdr.ScVal) => scValToNative(t));
-    const topic = topicValues[0] as string;
+    const rawTopic = String(topicValues[0] ?? "");
+    const topic = rawTopic === "transfer" ? "Transfer" : rawTopic;
 
-    const data = scValToNative(rawEvent.value) as Record<string, unknown>;
+    const rawValue = rawEvent.value ? scValToNative(rawEvent.value) : undefined;
+    let data: Record<string, unknown>;
+
+    if (
+      topic === "Transfer" &&
+      topicValues.length >= 3 &&
+      (typeof rawValue !== "object" || rawValue === null || !("from" in rawValue))
+    ) {
+      const amount = topicValues.length >= 4 && rawValue === undefined ? topicValues[3] : rawValue;
+      data = {
+        from: topicValues[1],
+        to: topicValues[2],
+        amount,
+      };
+    } else if (typeof rawValue === "object" && rawValue !== null) {
+      data = rawValue as Record<string, unknown>;
+    } else {
+      data = rawValue !== undefined ? { value: rawValue } : {};
+    }
 
     return {
       topic,
