@@ -8,6 +8,14 @@ import { startIndexer, stopIndexer } from "./indexer/event-listener.js";
 
 const logger = pino({ level: config.logLevel });
 
+export function handleUnhandledRejection(
+  reason: unknown,
+  exitFn: (code?: number) => void = process.exit
+): void {
+  logger.fatal({ reason }, "Unhandled promise rejection");
+  exitFn(1);
+}
+
 async function main(): Promise<void> {
   logger.info("ChainLearn Indexer starting...");
 
@@ -76,7 +84,7 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
 
   process.on("unhandledRejection", (reason) => {
-    logger.error({ reason }, "Unhandled promise rejection");
+    handleUnhandledRejection(reason);
   });
 
   process.on("uncaughtException", (err) => {
@@ -85,4 +93,7 @@ async function main(): Promise<void> {
   });
 }
 
-main();
+const isDirectRun = process.argv[1]?.endsWith("index.ts") || process.argv[1]?.endsWith("index.js");
+if (isDirectRun) {
+  main();
+}
