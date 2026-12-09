@@ -50,6 +50,27 @@ export interface SorobanEvent {
 
 let running = false;
 
+export async function runContractsCycle<T extends { address: string; cursorName: string }>(
+  contracts: readonly T[],
+  processContract: (contract: T) => Promise<void>
+): Promise<{ succeeded: string[]; failed: string[] }> {
+  const succeeded: string[] = [];
+  const failed: string[] = [];
+  for (const contract of contracts) {
+    try {
+      await processContract(contract);
+      succeeded.push(contract.cursorName);
+    } catch (err) {
+      logger.error(
+        { err, contract: contract.address, cursorName: contract.cursorName },
+        "Error indexing contract; continuing with remaining contracts"
+      );
+      failed.push(contract.cursorName);
+    }
+  }
+  return { succeeded, failed };
+}
+
 export async function startIndexer(): Promise<void> {
   const server = new SorobanRpc.Server(config.sorobanRpcUrl, {
     allowHttp: config.sorobanRpcUrl.startsWith("http://"),
@@ -69,52 +90,48 @@ export async function startIndexer(): Promise<void> {
 
   // Main polling loop
   while (running) {
-    try {
-      for (const contract of CONTRACTS) {
-        const cursor = cursorManagers.get(contract.cursorName)!;
-        const lastLedger = await cursor.getLastLedger();
+    await runContractsCycle(CONTRACTS, async (contract) => {
+      const cursor = cursorManagers.get(contract.cursorName)!;
+      const lastLedger = await cursor.getLastLedger();
 
-        const latestLedger = await getLatestLedger(server);
-        if (latestLedger <= lastLedger) {
-          logger.debug(
-            { contract: contract.address, lastLedger, latestLedger },
-            "No new ledgers"
-          );
-          continue;
-        }
-
-        const startLedger = lastLedger + 1;
-        const endLedger = Math.min(
-          latestLedger,
-          startLedger + 100 // cap batch size
+      const latestLedger = await getLatestLedger(server);
+      if (latestLedger <= lastLedger) {
+        logger.debug(
+          { contract: contract.address, lastLedger, latestLedger },
+          "No new ledgers"
         );
-
-        logger.info(
-          {
-            contract: contract.address,
-            from: startLedger,
-            to: endLedger,
-          },
-          "Fetching events"
-        );
-
-        const events = await fetchContractEvents(
-          server,
-          contract.address,
-          startLedger,
-          endLedger
-        );
-
-        for (const event of events) {
-          await dispatchEvent(event);
-          await cursor.commit(event.ledgerSeq);
-        }
-
-        await cursor.flush();
+        return;
       }
-    } catch (err) {
-      logger.error({ err }, "Error during indexing cycle");
-    }
+
+      const startLedger = lastLedger + 1;
+      const endLedger = Math.min(
+        latestLedger,
+        startLedger + 100 // cap batch size
+      );
+
+      logger.info(
+        {
+          contract: contract.address,
+          from: startLedger,
+          to: endLedger,
+        },
+        "Fetching events"
+      );
+
+      const events = await fetchContractEvents(
+        server,
+        contract.address,
+        startLedger,
+        endLedger
+      );
+
+      for (const event of events) {
+        await dispatchEvent(event);
+        await cursor.commit(event.ledgerSeq);
+      }
+
+      await cursor.flush();
+    });
 
     await sleep(config.pollIntervalMs);
   }
