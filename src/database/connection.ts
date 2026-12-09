@@ -42,4 +42,28 @@ export async function closePool(): Promise<void> {
   logger.info("Database pool closed");
 }
 
+
+export interface TxClient {
+  query: (text: string, values?: unknown[]) => Promise<unknown>;
+  release: () => void;
+}
+
+export async function withTransaction<T>(
+  fn: (client: TxClient) => Promise<T>,
+  poolLike: { connect: () => Promise<TxClient> } = pool
+): Promise<T> {
+  const client = await poolLike.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 export { pool };

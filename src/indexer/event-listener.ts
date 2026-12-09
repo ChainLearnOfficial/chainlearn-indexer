@@ -7,6 +7,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { config } from "../config.js";
 import { createCursorManager } from "./cursor.js";
+import { withTransaction } from "../database/connection.js";
 import { processRewardClaimed } from "./processors/reward-claimed.js";
 import { processCredentialMinted } from "./processors/credential-minted.js";
 import { processProgressUpdated } from "./processors/progress-updated.js";
@@ -105,12 +106,15 @@ export async function startIndexer(): Promise<void> {
           endLedger
         );
 
-        for (const event of events) {
-          await dispatchEvent(event);
-          await cursor.commit(event.ledgerSeq);
+        if (events.length > 0) {
+          await withTransaction(async () => {
+            for (const event of events) {
+              await dispatchEvent(event);
+              await cursor.commit(event.ledgerSeq);
+            }
+            await cursor.flush();
+          });
         }
-
-        await cursor.flush();
       }
     } catch (err) {
       logger.error({ err }, "Error during indexing cycle");
